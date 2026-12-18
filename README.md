@@ -1,38 +1,46 @@
-# Archer C7 v5 overclock
+# Archer C7 v5 CPU overclock (OpenWrt)
 
-Run the QCA9563 in a TP-Link Archer C7 v5 at **900, 925, or 1000 MHz** instead of the stock 775 MHz, entirely from software on a router that already runs OpenWrt.
+Overclock the Qualcomm Atheros **QCA9563** in a **TP-Link Archer C7 v5** running OpenWrt from the stock **775 MHz** up to **1000 MHz** (DDR stays at 650 MHz; AHB stays at or below the stock 258.33 MHz).
 
-The CPU clock is programmed by the first-stage bootloader (`factory-uboot`, `/dev/mtd0`). `patch.py` changes two instructions in **your own dump** of that bootloader, and `router/flash-uboot.sh` writes it back and checks it byte for byte before you reboot.
+Two tools are included:
+
+1. **Bootloader patcher (`patch.py` + `router/flash-uboot.sh`)** — patches two instructions in **your own** `/dev/mtd0` (`factory-uboot`) dump and verifies the write byte-for-byte before reboot. Permanent across OpenWrt `sysupgrade`s; Linux calibrates natively at boot so NTP and system time run at exact 1.000× real time.
+2. **Runtime test module (`runtime/qca9563_oc.c`)** — switches the CPU PLL in RAM without writing to flash so you can test higher steps (950 / 975 / 1000 MHz) before flashing. A prebuilt `qca9563_oc.ko` for OpenWrt 25.12.6 (`ath79/generic`, Linux `6.12.112`) is attached to the [`oc-25.12.6` release](https://github.com/miercolesv/archer-c7-v5-overclock/releases/tag/oc-25.12.6).
 
 > [!WARNING]
-> This rewrites the first code the router runs. The QCA9563 has no recovery mode below it: if the patched bootloader doesn't start, the only fix is an SPI programmer (e.g. CH341A with a SOIC-8 clip). The scripts make a bad *write* very unlikely, but they can't guarantee that *your* chip is stable at a higher clock. Read [If it doesn't boot](#if-it-doesnt-boot) first.
+> Patching `factory-uboot` rewrites the first code the router executes. The QCA9563 has no recovery mode below it: if a patched clock fails to boot, recovery requires an external SPI programmer (e.g. a CH341A with a SOIC-8 clip or a Raspberry Pi with `flashrom`). Read [Recovery](#recovery) before flashing.
 
-## Results
+## Frequencies & test results
 
-Tested on one Archer C7 v5 running OpenWrt 25.12.6 (kernel 6.12.112):
+`patch.py --mhz` accepts multiples of 25 MHz from **775 to 1000 MHz** and picks the smallest AHB post-divider that keeps AHB ≤ 258.33 MHz.
 
-| CPU | AHB | DDR | Result |
-|---|---|---|---|
-| 775 MHz (stock) | 258.33 MHz | 650 MHz | — |
-| 900 MHz | 225.00 MHz | 650 MHz | boots, stability test passed |
-| 925 MHz | 231.25 MHz | 650 MHz | boots, clocks confirmed |
-| 950 MHz | 237.50 MHz | 650 MHz | runtime-tested (`qca9563_oc.ko`) |
-| 975 MHz | 243.75 MHz | 650 MHz | runtime-tested (`qca9563_oc.ko`) |
-| 1000 MHz | 250.00 MHz | 650 MHz | boots natively (`500 MHz` `sched_clock`, `498.89 BogoMIPS`), 5×500 MiB MD5 + 512 MiB SHA-256 + real-time clock rate verified |
+Tested on one Archer C7 v5 (EU) running **OpenWrt 25.12.6** (Linux `6.12.112`):
 
-These are short tests on a single unit. Long-term stability reports are welcome. Software flow offloading (Network → Firewall) is free and often helps routing throughput more than the clock does; try that first if routing speed is your goal.
+| CPU | NINT | AHB | DDR | Status |
+|---|---|---|---|---|
+| 775 MHz | 31 | 258.33 MHz (÷3) | 650 MHz | stock |
+| 800–875 MHz | 32–35 | 200.00–218.75 MHz (÷4) | 650 MHz | untested |
+| 900 MHz | 36 | 225.00 MHz (÷4) | 650 MHz | tested — boots, stability test passed |
+| 925 MHz | 37 | 231.25 MHz (÷4) | 650 MHz | tested — boots, clocks confirmed |
+| 950 MHz | 38 | 237.50 MHz (÷4) | 650 MHz | runtime-tested (`qca9563_oc.ko`) |
+| 975 MHz | 39 | 243.75 MHz (÷4) | 650 MHz | runtime-tested (`qca9563_oc.ko`) |
+| **1000 MHz** | **40** | **250.00 MHz (÷4)** | **650 MHz** | **tested — boots natively (`500 MHz` `sched_clock`, `498.89 BogoMIPS`), 5×500 MiB MD5 + 512 MiB SHA-256 + 1.000× clock rate verified** |
+
+These results are from a single unit; long-term stability reports are welcome. If WAN/LAN routing throughput is your main goal, enable **Software Flow Offloading** (*Network → Firewall*) first — it is risk-free and often helps more than raw CPU clock.
 
 ## Requirements
 
-- Archer C7 **v5** with OpenWrt installed (the flash script checks for board `tplink,archer-c7-v5`). Other QCA956x boards, including the Archer A7 v5, are untested and refused.
-- SSH access to the router. Internet access on the router the first time, to install `kmod-mtd-rw`.
+- **TP-Link Archer C7 v5** running OpenWrt (`flash-uboot.sh` requires board `tplink,archer-c7-v5` and refuses other QCA956x boards, including the Archer A7 v5).
+- SSH access to the router and `kmod-mtd-rw` (installed automatically via `apk`/`opkg` if the router has internet access, or installed offline from the matching OpenWrt `kmods` feed).
 - Python 3.8+ on your computer (standard library only).
 
-## Steps
+## Permanent overclock (bootloader patch)
 
-Replace `<router-ip>` with your router's address.
+Replace `<router-ip>` with your router's IP address (e.g. `192.168.1.1`).
 
-**1. Back up every partition to your computer.** Keep these files somewhere safe; `art` holds your unit's Wi-Fi calibration and cannot be recreated.
+### 1. Back up every flash partition
+
+Keep this backup off the router. `art` stores your unit's unique Wi-Fi calibration data and cannot be recreated.
 
 ```sh
 mkdir -p c7v5-backup && cd c7v5-backup
@@ -46,152 +54,168 @@ cp mtd0-factory-uboot.bin ../factory-uboot-backup.bin
 cd ..
 ```
 
-Use `cat` over SSH like this rather than LuCI's "Save mtdblock contents": LuCI rounds sizes down, which cuts off partitions that aren't a multiple of 512 bytes (e.g. `kernel`).
+Use `cat` over SSH rather than LuCI's *"Save mtdblock contents"*: LuCI truncates partitions whose size is not a multiple of 512 bytes (such as `kernel`).
 
-**2. Patch your dump.**
+### 2. Patch your `factory-uboot` dump
+
+Start with `--mhz 900` (or jump to `--mhz 925` / `--mhz 1000` after testing):
 
 ```sh
 python3 patch.py factory-uboot-backup.bin --mhz 900
 ```
 
-It prints where it found the PLL code, the current and target clocks, and which bytes changed (2 for this build). If it can't find the code exactly once, in the expected order, it refuses to patch.
+`patch.py` locates the PLL setup code by instruction pattern, prints the current and target clocks, and reports the exact bytes changed (2 bytes from stock 775 MHz; 1 byte when stepping between 900/925/1000 MHz). If the pattern is not found exactly once in the expected order, it refuses to patch.
 
-**3. Copy everything to the router.** Include the backup, so you can restore without a reboot if anything goes wrong.
+### 3. Copy the image, backup, and scripts to the router
+
+Always copy your backup alongside the patched image so you can restore without rebooting if verification fails:
 
 ```sh
-scp -O factory-uboot-900mhz.bin factory-uboot-backup.bin router/flash-uboot.sh router/check-clocks.sh root@<router-ip>:/tmp/
+scp -O factory-uboot-900mhz.bin factory-uboot-backup.bin \
+  router/flash-uboot.sh router/check-clocks.sh root@<router-ip>:/tmp/
 ```
 
-**4. Flash it.**
+### 4. Flash and verify
 
 ```sh
 ssh root@<router-ip>
 sh /tmp/flash-uboot.sh /tmp/factory-uboot-900mhz.bin
 ```
 
-The script checks the board, image size and U-Boot banner; shows exactly which bytes will change and refuses if more than 8 differ; checks for a [PLL override block](#pll-override-block); loads `kmod-mtd-rw`; writes; then reads the flash back and compares it with the image.
+`flash-uboot.sh` checks the board name, 128 KiB size, U-Boot banner, diff byte count (≤ 8 bytes), and [PLL override block](#pll-override-block); loads `kmod-mtd-rw`; writes `factory-uboot`; and compares flash back byte-for-byte.
 
-- **`VERIFIED`** → `reboot`.
-- **`VERIFY FAILED`** → do **not** reboot or power off. Run `sh /tmp/flash-uboot.sh /tmp/factory-uboot-backup.bin --restore` and wait for `VERIFIED`.
+- **`VERIFIED`** → run `reboot`.
+- **`VERIFY FAILED`** → **do not reboot or power off.** Immediately restore your backup and wait for `VERIFIED`:
+  ```sh
+  sh /tmp/flash-uboot.sh /tmp/factory-uboot-backup.bin --restore
+  ```
 
-**5. Check it.** After about a minute the router is back on the same address.
+### 5. Verify clocks and stability after reboot
 
 ```sh
-scp -O router/check-clocks.sh root@<router-ip>:/tmp/   # /tmp is wiped on reboot
+scp -O router/check-clocks.sh root@<router-ip>:/tmp/   # /tmp is cleared on reboot
 ssh root@<router-ip> sh /tmp/check-clocks.sh
 ```
 
-It prints the clocks and hashes 500 MiB of zeros five times; every hash must be `d8b61b2c0025919d5321461045c8226f`, and the kernel log must show no oops. Then use the router normally for a day or two. Random reboots or freezes mean your chip isn't stable at that clock: go one step lower.
+`check-clocks.sh` prints live CPU/DDR/AHB clocks, hashes 500 MiB of zeros five times (every run must equal `d8b61b2c0025919d5321461045c8226f`), and checks `dmesg` for kernel oopses. Use the router normally for a day or two before trusting a clock long-term.
 
-**6. Optionally go higher.** Repeat steps 2–5 with `--mhz 925` or `--mhz 1000` (or test at runtime first using `qca9563_oc.ko` below). The patcher works on any of your dumps, so you can patch the backup or the current image.
+### 6. Clean up
 
-**7. Clean up.** `apk del kmod-mtd-rw` (or `opkg remove kmod-mtd-rw`) makes the bootloader partitions read-only again.
-
-## Reverting
-
-Copy `factory-uboot-backup.bin` and `flash-uboot.sh` to `/tmp`, run
+Remove `kmod-mtd-rw` so bootloader partitions return to read-only:
 
 ```sh
-sh /tmp/flash-uboot.sh /tmp/factory-uboot-backup.bin
+ssh root@<router-ip> 'apk del kmod-mtd-rw 2>/dev/null || opkg remove kmod-mtd-rw'
 ```
 
-then `reboot` after `VERIFIED`. If you've lost the backup, `python3 patch.py <any dump> --mhz 775` writes the stock values back (for the tested build this gives a byte-identical original).
+## Runtime testing before flashing (`qca9563_oc.ko`)
 
-## If it doesn't boot
+OpenWrt 25.12 disables `/dev/mem` (`CONFIG_DEVMEM` is not set), so `runtime/qca9563_oc.c` provides a small kernel module that reprograms the QCA9563 CPU PLL in RAM under `local_irq_save()` without touching flash.
 
-Power-cycle once and give it 4 minutes. If it's still dead, the bootloader has to be rewritten with an SPI programmer. `factory-uboot` is the first 128 KiB of the 16 MiB flash chip:
-
-```sh
-flashrom -p ch341a_spi -r chip.bin                                   # read the chip; do it twice and compare
-dd if=factory-uboot-backup.bin of=chip.bin bs=64k conv=notrunc       # put your backup at offset 0
-flashrom -p ch341a_spi -w chip.bin
-```
-
-## Frequencies
-
-`patch.py --mhz` accepts multiples of 25 from 775 to 1000. It picks the smallest AHB divider that keeps AHB at or below stock (258.33 MHz):
-
-| CPU | NINT | AHB | Status |
-|---|---|---|---|
-| 775 | 31 | 258.33 (÷3) | stock |
-| 800 | 32 | 200.00 (÷4) | untested |
-| 825 | 33 | 206.25 (÷4) | untested |
-| 850 | 34 | 212.50 (÷4) | untested |
-| 875 | 35 | 218.75 (÷4) | untested |
-| 900 | 36 | 225.00 (÷4) | tested |
-| 925 | 37 | 231.25 (÷4) | tested |
-| 950 | 38 | 237.50 (÷4) | runtime-tested |
-| 975 | 39 | 243.75 (÷4) | runtime-tested |
-| 1000 | 40 | 250.00 (÷4) | tested |
-
-## Testing clocks at runtime before flashing (`qca9563_oc.ko`)
-
-OpenWrt 25.12 disables `/dev/mem` (`CONFIG_DEVMEM` is not set), so `runtime/qca9563_oc.c` provides a small kernel module to test CPU PLL frequencies in RAM without touching flash or opening the case. A prebuilt `qca9563_oc.ko` for **OpenWrt 25.12.6 (`ath79/generic`, Linux `6.12.112`)** is attached to the [`oc-25.12.6` release](https://github.com/miercolesv/archer-c7-v5-overclock/releases/tag/oc-25.12.6).
+Download the prebuilt module for **OpenWrt 25.12.6 (`ath79/generic`, Linux `6.12.112`)** from the [`oc-25.12.6` release](https://github.com/miercolesv/archer-c7-v5-overclock/releases/tag/oc-25.12.6):
 
 ```sh
+# On your computer: download and verify
+curl -fSLO https://github.com/miercolesv/archer-c7-v5-overclock/releases/download/oc-25.12.6/qca9563_oc.ko
+curl -fSLO https://github.com/miercolesv/archer-c7-v5-overclock/releases/download/oc-25.12.6/SHA256SUMS
+grep ' qca9563_oc.ko$' SHA256SUMS | sha256sum -c -
 scp -O qca9563_oc.ko root@<router-ip>:/tmp/
-ssh root@<router-ip>
 
-# Read-only status check (mhz=0 modifies nothing)
+# On the router: read-only status check (mhz=0 modifies nothing)
+ssh root@<router-ip>
 insmod /tmp/qca9563_oc.ko && dmesg | grep qca9563_oc | tail -n 4
 
-# Step up in RAM (reboot reverts cleanly to whatever is in mtd0)
+# Step up in RAM (rebooting cleanly reverts to whatever is in mtd0)
 rmmod qca9563_oc && insmod /tmp/qca9563_oc.ko mhz=950 && dmesg | grep qca9563_oc | tail -n 6
 rmmod qca9563_oc && insmod /tmp/qca9563_oc.ko mhz=975 && dmesg | grep qca9563_oc | tail -n 6
 rmmod qca9563_oc && insmod /tmp/qca9563_oc.ko mhz=1000 && dmesg | grep qca9563_oc | tail -n 6
 ```
 
 > [!NOTE]
-> When switching clocks at runtime, Linux's `sched_clock` remains calibrated for the boot frequency until reboot (e.g., stepping 925 → 1000 MHz makes kernel timestamps and `sleep`/NTP tick ~8.1% fast). Once flashed permanently into `mtd0`, Linux reads the PLL at boot and timekeeping/NTP runs at exact 1.000× real time.
->
-> Note also that `qca9563_oc.ko` keeps the existing AHB post-divider; if your router is still on stock 775 MHz (`AHB ÷3`), patch to `900`/`925` MHz (`AHB ÷4`) first before testing 950–1000 MHz at runtime.
+> - **Clock/NTP rate during runtime tests:** Linux keeps the `sched_clock` calibrated at boot until you reboot, so stepping 925 → 1000 MHz at runtime makes kernel timestamps, `sleep`, and NTP tick ~8.1% fast. Once flashed permanently into `mtd0`, Linux reads the PLL at boot and timekeeping runs at exact 1.000× real time.
+> - **AHB divider:** `qca9563_oc.ko` preserves the existing AHB post-divider. If your router is still on stock 775 MHz (`AHB ÷3`), patch to `900` or `925` MHz (`AHB ÷4`) first before testing 950–1000 MHz at runtime.
+
+## Reverting & recovery
+
+### Reverting via software
+
+Flash your saved backup with `flash-uboot.sh` and reboot after `VERIFIED`:
+
+```sh
+scp -O factory-uboot-backup.bin router/flash-uboot.sh root@<router-ip>:/tmp/
+ssh root@<router-ip> 'sh /tmp/flash-uboot.sh /tmp/factory-uboot-backup.bin'
+```
+
+If you lost the original backup, `python3 patch.py <any dump> --mhz 775` restores the stock clock values (byte-identical to the original on the tested build).
+
+### Recovery
+
+Power-cycle once and wait up to 4 minutes. If the router still does not boot, rewrite `factory-uboot` (the first 128 KiB of the 16 MiB SPI NOR flash) with an external SPI programmer such as a CH341A + SOIC-8 clip or a Raspberry Pi:
+
+```sh
+flashrom -p ch341a_spi -r chip.bin                                   # read twice and compare first
+dd if=factory-uboot-backup.bin of=chip.bin bs=64k conv=notrunc       # restore mtd0 at offset 0
+flashrom -p ch341a_spi -w chip.bin
+```
 
 ## How it works
 
-The QCA9563's PLL controller sits at `0x18050000`. With a 25 MHz reference:
+The QCA9563 PLL controller is at `0x18050000` with a 25 MHz reference crystal:
 
 | Register | Offset | Stock value | Meaning |
 |---|---|---|---|
-| CPU_PLL_CONFIG | `0x00` | `0x40001000` | ref divider 1, output divider 0 |
-| CPU_PLL_CONFIG1 | `0x04` | `0x007c0000` | NINT = bits 26:18 = 31 → 25 × 31 = **775 MHz** |
-| DDR_PLL_CONFIG1 | `0x0c` | `0x00680000` | NINT 26 → **650 MHz** |
-| CPU_DDR_CLOCK_CONTROL | `0x10` | `0x0001001c` | AHB post-divider = bits 19:15 = 2 → 775 ÷ 3 = **258.33 MHz** |
+| `CPU_PLL_CONFIG` | `0x00` | `0x40001000` | ref divider 1, output divider 0 |
+| `CPU_PLL_CONFIG1` | `0x04` | `0x007c0000` | `NINT` = bits 26:18 = 31 → 25 × 31 = **775 MHz** |
+| `DDR_PLL_CONFIG1` | `0x0c` | `0x00680000` | `NINT` = 26 → **650 MHz** |
+| `CPU_DDR_CLOCK_CONTROL` | `0x10` | `0x0001001c` | `AHB_POST_DIV` = bits 19:15 = 2 → 775 ÷ 3 = **258.33 MHz** |
 
-The first-stage bootloader's assembly loads those values with immediate instructions, so the patch is:
+The uncompressed stage-1 bootstrap in `factory-uboot` loads these with MIPS immediate instructions:
 
-| Instruction | Stock | 925 MHz |
-|---|---|---|
-| CPU multiplier (`lui t5, …`) | `lui t5, 0x7c` | `lui t5, 0x94` |
-| Clock control (`ori t8, t8, …`) | `ori t8, t8, 0x001c` | `ori t8, t8, 0x801c` |
+| Instruction | Stock (775 MHz) | 925 MHz | 1000 MHz |
+|---|---|---|---|
+| CPU multiplier (`lui t5, …`) | `lui t5, 0x7c` | `lui t5, 0x94` | `lui t5, 0xa0` |
+| Clock control (`ori t8, t8, …`) | `ori t8, t8, 0x001c` | `ori t8, t8, 0x801c` | `ori t8, t8, 0x801c` |
 
-Why the AHB divider changes too: AHB is divided off the CPU PLL, so with ÷3 it would rise to 308 MHz at 925. The SPI flash clock is derived from AHB, and the bootloader reads the flash before Linux runs. With ÷4 everything on AHB runs slightly *slower* than stock. Under Linux the flash driver caps the flash at 25 MHz from the device tree regardless.
+**Why AHB changes from ÷3 to ÷4:** AHB is divided from the CPU PLL, and the SPI flash clock during early boot is derived from AHB. Keeping ÷3 at 1000 MHz would push AHB to 333 MHz; switching to ÷4 keeps AHB at 250.00 MHz (slightly below stock 258.33 MHz). Under Linux, the SPI flash driver caps flash speed at 25 MHz from the device tree regardless.
 
-Things checked on the tested build:
-
-- Only `factory-uboot` programs the CPU PLL. The second-stage `u-boot` (mtd1) and both decompressed U-Boot images only read the clock register.
-- The changed bytes sit in the uncompressed bootstrap. The U-Boot image's CRC covers only the compressed part, and no code was found that verifies the bootstrap. The 16 bytes at the very end of `factory-uboot` look like a hash of unknown purpose; the patch leaves them unchanged and the patched images boot.
-- DDR timing, the UART (clocked from the 25 MHz reference) and the Ethernet/switch clocks are untouched.
+Verified properties on the tested build:
+- Only `factory-uboot` (`mtd0`) programs the CPU PLL. Second-stage `u-boot` (`mtd1`) and both compressed U-Boot payloads only read the PLL registers.
+- The patched bytes sit in the uncompressed bootstrap; the compressed U-Boot uImage CRC does not cover them, and the 16-byte trailer at `0x1fff0` is left untouched.
+- DDR timing, UART (clocked from the 25 MHz crystal), and Ethernet/switch clocks are untouched.
 
 ### PLL override block
 
-Before using its built-in values, the bootloader looks for the magic `0xaabbccdd` at flash `0x4ffe0` (the last 32 bytes of the `partition-table` partition). If present, it loads the CPU/DDR PLL values from there instead. It's blank (`0xff`) on the tested unit. If yours has it set, the patch would have no effect, so `flash-uboot.sh` stops. Please open an issue with a dump of that partition.
+Before applying its built-in values, `factory-uboot` checks flash offset `0x4ffe0` (the last 32 bytes of `partition-table`) for magic `0xaabbccdd`. If present, it loads the PLL registers from `0x4ffe4` instead. On the tested unit this region is blank (`0xff`); `flash-uboot.sh` checks for this magic and stops if it is set.
 
-## Known bootloader builds
+### Known bootloader builds
 
-| factory-uboot banner | Code offsets | Status |
+| `factory-uboot` banner | Code offsets | Status |
 |---|---|---|
 | `U-Boot 1.1.4-g4480d5f9-dirty (May 20 2019 - 18:45:35)` | `0x32c0`, `0x33b8` | tested |
 
-`patch.py` finds the code by pattern, not by fixed offset, so other builds may work. If yours differs, please report the banner `patch.py` prints and whether it booted.
+`patch.py` matches by instruction pattern rather than fixed offsets, so other builds may also work.
 
-## Tests
+## Repository layout & tests
+
+```text
+patch.py               Patch a 128 KiB factory-uboot dump to 775–1000 MHz
+router/
+  flash-uboot.sh       Safely write and byte-verify factory-uboot on OpenWrt
+  check-clocks.sh      Print live clocks and run 5× 500 MiB MD5 stability check
+runtime/
+  qca9563_oc.c         Runtime QCA9563 CPU PLL kernel module source
+  Makefile             Out-of-tree Kbuild Makefile
+tests/
+  test_patch.py        Unit tests against a synthetic image
+```
+
+Run unit tests:
 
 ```sh
 python3 -m unittest discover tests
 ```
 
-The tests use a synthetic image built from the instruction pattern; no TP-Link binary is included in this repository.
+No TP-Link proprietary binary is included in this repository or its releases.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). No warranty: you flash your bootloader at your own risk.
+MIT — see [LICENSE](LICENSE). No warranty: flashing your bootloader is at your own risk.
