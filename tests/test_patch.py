@@ -43,6 +43,18 @@ class PatchTests(unittest.TestCase):
         self.assertEqual((nint, postdiv), (37, 3))
         self.assertEqual(sum(a != b for a, b in zip(STOCK, out)), 2)
 
+    def test_1000_changes_two_bytes_and_roundtrips(self):
+        _, out, nint, postdiv = patch.patch(STOCK, 1000)
+        self.assertEqual((nint, postdiv), (40, 3))
+        self.assertEqual(sum(a != b for a, b in zip(STOCK, out)), 2)
+        _, oc925, _, _ = patch.patch(STOCK, 925)
+        _, from925, nint2, postdiv2 = patch.patch(oc925, 1000)
+        self.assertEqual((nint2, postdiv2), (40, 3))
+        self.assertEqual(from925, out)
+        self.assertEqual(sum(a != b for a, b in zip(oc925, from925)), 1)
+        _, back, _, _ = patch.patch(out, 775)
+        self.assertEqual(back, STOCK)
+
     def test_roundtrip_back_to_stock(self):
         _, oc, _, _ = patch.patch(STOCK, 925)
         _, back, _, _ = patch.patch(oc, 775)

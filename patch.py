@@ -10,6 +10,7 @@ DDR (650 MHz) is not touched.
 
 Usage:
   python3 patch.py factory-uboot-backup.bin --mhz 925
+  python3 patch.py factory-uboot-backup.bin --mhz 1000
   python3 patch.py factory-uboot-backup.bin --mhz 775   # back to stock values
 
 Python 3.8+, standard library only.
@@ -25,7 +26,7 @@ STOCK_MHZ = 775
 STOCK_AHB_MHZ = STOCK_MHZ / 3          # 258.33
 PART_SIZE = 0x20000                    # factory-uboot partition: 128 KiB
 LOAD_ADDR = 0x9F000000                 # flash is mapped here at boot
-TESTED_MHZ = {775, 900, 925}
+TESTED_MHZ = {775, 900, 925, 950, 975, 1000}
 MIN_MHZ, MAX_MHZ = 775, 1000
 
 # 1) Load of PLL values into registers, followed by the check for an

@@ -1,6 +1,6 @@
 # Archer C7 v5 overclock
 
-Run the QCA9563 in a TP-Link Archer C7 v5 at **900 or 925 MHz** instead of the stock 775 MHz, entirely from software on a router that already runs OpenWrt.
+Run the QCA9563 in a TP-Link Archer C7 v5 at **900, 925, or 1000 MHz** instead of the stock 775 MHz, entirely from software on a router that already runs OpenWrt.
 
 The CPU clock is programmed by the first-stage bootloader (`factory-uboot`, `/dev/mtd0`). `patch.py` changes two instructions in **your own dump** of that bootloader, and `router/flash-uboot.sh` writes it back and checks it byte for byte before you reboot.
 
@@ -16,6 +16,9 @@ Tested on one Archer C7 v5 running OpenWrt 25.12.6 (kernel 6.12.112):
 | 775 MHz (stock) | 258.33 MHz | 650 MHz | — |
 | 900 MHz | 225.00 MHz | 650 MHz | boots, stability test passed |
 | 925 MHz | 231.25 MHz | 650 MHz | boots, clocks confirmed |
+| 950 MHz | 237.50 MHz | 650 MHz | runtime-tested (`qca9563_oc.ko`) |
+| 975 MHz | 243.75 MHz | 650 MHz | runtime-tested (`qca9563_oc.ko`) |
+| 1000 MHz | 250.00 MHz | 650 MHz | boots natively (`500 MHz` `sched_clock`, `498.89 BogoMIPS`), 5×500 MiB MD5 + 512 MiB SHA-256 + real-time clock rate verified |
 
 These are short tests on a single unit. Long-term stability reports are welcome. Software flow offloading (Network → Firewall) is free and often helps routing throughput more than the clock does; try that first if routing speed is your goal.
 
@@ -80,7 +83,7 @@ ssh root@<router-ip> sh /tmp/check-clocks.sh
 
 It prints the clocks and hashes 500 MiB of zeros five times; every hash must be `d8b61b2c0025919d5321461045c8226f`, and the kernel log must show no oops. Then use the router normally for a day or two. Random reboots or freezes mean your chip isn't stable at that clock: go one step lower.
 
-**6. Optionally go higher.** Repeat steps 2–5 with `--mhz 925`. The patcher works on any of your dumps, so you can patch the backup or the current image.
+**6. Optionally go higher.** Repeat steps 2–5 with `--mhz 925` or `--mhz 1000` (or test at runtime first using `qca9563_oc.ko` below). The patcher works on any of your dumps, so you can patch the backup or the current image.
 
 **7. Clean up.** `apk del kmod-mtd-rw` (or `opkg remove kmod-mtd-rw`) makes the bootloader partitions read-only again.
 
@@ -117,9 +120,31 @@ flashrom -p ch341a_spi -w chip.bin
 | 875 | 35 | 218.75 (÷4) | untested |
 | 900 | 36 | 225.00 (÷4) | tested |
 | 925 | 37 | 231.25 (÷4) | tested |
-| 950 | 38 | 237.50 (÷4) | untested |
-| 975 | 39 | 243.75 (÷4) | untested |
-| 1000 | 40 | 250.00 (÷4) | untested |
+| 950 | 38 | 237.50 (÷4) | runtime-tested |
+| 975 | 39 | 243.75 (÷4) | runtime-tested |
+| 1000 | 40 | 250.00 (÷4) | tested |
+
+## Testing clocks at runtime before flashing (`qca9563_oc.ko`)
+
+OpenWrt 25.12 disables `/dev/mem` (`CONFIG_DEVMEM` is not set), so `runtime/qca9563_oc.c` provides a small kernel module to test CPU PLL frequencies in RAM without touching flash or opening the case. A prebuilt `qca9563_oc.ko` for **OpenWrt 25.12.6 (`ath79/generic`, Linux `6.12.112`)** is attached to the [`oc-25.12.6` release](https://github.com/miercolesv/archer-c7-v5-overclock/releases/tag/oc-25.12.6).
+
+```sh
+scp -O qca9563_oc.ko root@<router-ip>:/tmp/
+ssh root@<router-ip>
+
+# Read-only status check (mhz=0 modifies nothing)
+insmod /tmp/qca9563_oc.ko && dmesg | grep qca9563_oc | tail -n 4
+
+# Step up in RAM (reboot reverts cleanly to whatever is in mtd0)
+rmmod qca9563_oc && insmod /tmp/qca9563_oc.ko mhz=950 && dmesg | grep qca9563_oc | tail -n 6
+rmmod qca9563_oc && insmod /tmp/qca9563_oc.ko mhz=975 && dmesg | grep qca9563_oc | tail -n 6
+rmmod qca9563_oc && insmod /tmp/qca9563_oc.ko mhz=1000 && dmesg | grep qca9563_oc | tail -n 6
+```
+
+> [!NOTE]
+> When switching clocks at runtime, Linux's `sched_clock` remains calibrated for the boot frequency until reboot (e.g., stepping 925 → 1000 MHz makes kernel timestamps and `sleep`/NTP tick ~8.1% fast). Once flashed permanently into `mtd0`, Linux reads the PLL at boot and timekeeping/NTP runs at exact 1.000× real time.
+>
+> Note also that `qca9563_oc.ko` keeps the existing AHB post-divider; if your router is still on stock 775 MHz (`AHB ÷3`), patch to `900`/`925` MHz (`AHB ÷4`) first before testing 950–1000 MHz at runtime.
 
 ## How it works
 
